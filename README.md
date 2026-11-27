@@ -1,137 +1,158 @@
+# Securing Drones from Integrity Attack
 
-Securing Drones from Integrity Attack
----------------------------------------------
- Final Year Project 2 - Source Code
- Author : Tee Xue Ni  (Student ID: 243UT246WB)
- Faculty of Information Science and Technology, Multimedia University
-=============================================
+**Detecting GPS spoofing attacks on UAVs with a hybrid LSTM + XGBoost model**
 
+Final Year Project 2 · Tee Xue Ni (243UT246WB) · Faculty of Information Science and Technology, Multimedia University
 
-1. OVERVIEW
---------------------------------------------------------------------------------
-This project implements a hybrid GPS-spoofing detection framework for UAVs that
-combines:
-  - an LSTM motion predictor (trained on normal flight only) that produces
-    prediction residuals,
-  - an XGBoost classifier that detects attacks from those residual features, and
-  - a weighted decision fusion layer.
+---
 
-The pipeline has three stages, each in its own script:
-  (1) colab_preprocessing.py  - builds the dataset (merges raw GPS+IMU logs,
-                                injects spoofing attacks, produces final_dataset.csv)
-  (2) fyp2_fixed_v3.py        - trains and evaluates the hybrid model and the
-                                ablation model across multiple seeds
-  (3) pathB_analysis.py       - post-hoc early-detection / detection-latency
-                                analysis using the saved predictions
+## Overview
 
+A GPS spoofing attack feeds a drone fake position and velocity readings so that it slowly drifts off course. The drone's onboard IMU (accelerometer and gyroscope) is not affected, so the attack shows up as a mismatch between what the GPS reports and how the drone is actually moving.
 
-2. FILE LIST
---------------------------------------------------------------------------------
-  README.txt              - this file
-  colab_preprocessing.py  - Stage 1: dataset construction and attack injection
-  fyp2_fixed_v3.py        - Stage 2: model training and evaluation (LATEST)
-  pathB_analysis.py       - Stage 3: detection-latency / early-window analysis
+This project detects that mismatch with a three-part hybrid model:
 
-  (Earlier versions fyp2_fixed.py and fyp2_fixed_v2.py are included for history;
-   fyp2_fixed_v3.py is the final version and the one that should be run.)
+1. **LSTM motion predictor.** It is trained on normal flights only. From the last 50 samples (about 20 s) of GPS and IMU data, it predicts the next GPS position and velocity. Spoofed readings produce large prediction errors (residuals).
+2. **XGBoost classifier.** It labels each time step as normal or spoofed, using the residuals and the current sensor readings as input.
+3. **Weighted decision fusion.** It combines the LSTM anomaly score and the XGBoost probability into one decision. The fusion weight and decision threshold are tuned on a validation set.
 
+For comparison, an **ablation model** is also trained. It has no residual step: an LSTM *classifier* plus an XGBoost model on the raw sensor readings, combined with the same fusion layer.
 
-3. ENVIRONMENT AND TOOLS
---------------------------------------------------------------------------------
-The project was developed and run on Google Colaboratory (free tier), which
-provides Python and all major libraries pre-installed. It can also be run
-locally.
+## Results
 
-  Tool / Runtime         Version           Download / Reference
-  ---------------------  ----------------  -----------------------------------
-  Python                 3.10 - 3.12       https://www.python.org/downloads/
-  Google Colaboratory    (cloud)           https://colab.research.google.com/
-  PX4 SITL (data gen)    v1.14+            https://px4.io/
-  Gazebo (data gen)      Garden/Classic    https://gazebosim.org/
+These are averages over 3 random seeds (42, 123, 456), measured on test flights that were never used for training:
 
-  NOTE: PX4 and Gazebo are only needed if you want to REGENERATE the raw flight
-  logs from scratch. To reproduce the machine-learning results, you only need
-  Python and the libraries below, plus the dataset (see Section 6).
+| Model | Accuracy | Precision | Recall | F1 (± std) | False alarm rate | ROC-AUC |
+|---|---|---|---|---|---|---|
+| **Hybrid (ours)** | 99.70% | 0.9997 | 0.9946 | **0.9972** ± 0.0011 | **0.03%** | 0.9994 |
+| Ablation (LSTM-cls + XGB) | 99.57% | 0.9972 | 0.9945 | 0.9959 ± 0.0036 | 0.30% | 0.9986 |
 
+The next table shows how quickly each model raises an alarm once an attack starts:
 
-4. PYTHON LIBRARIES
---------------------------------------------------------------------------------
-The following libraries are required. On Google Colab, all of these are already
-installed except (optionally) a matching XGBoost version.
+| Model | Mean detection delay | F1 in the first 2 s of an attack |
+|---|---|---|
+| **Hybrid (ours)** | **2.4 s** (6.1 samples) | **0.915** |
+| Ablation | 5.5 s (13.8 samples) | 0.873 |
 
-  Library         Tested Version   Install command
-  --------------  ---------------  ------------------------------
-  numpy           1.26.x           pip install numpy
-  pandas          2.2.x            pip install pandas
-  scikit-learn    1.5.x            pip install scikit-learn
-  tensorflow      2.16.x           pip install tensorflow
-  xgboost         2.0.x            pip install xgboost
-  matplotlib      3.9.x            pip install matplotlib
-  joblib          1.4.x            pip install joblib
-  scipy           1.13.x           pip install scipy   (Stage 3 only)
+- Both models detected every attacked test flight (30 of 30 across the three seeds).
+- The median delay is 0 samples for both models. Most of the gap in mean delay comes from the hover trajectory.
+- On the Colab CPU runtime, the full hybrid pipeline takes about 265 ms per sample. The XGBoost stage alone takes 1–3 ms.
 
-Quick install (all at once):
+![Sanity check: normal vs. spoofed square trajectory](assets/sanity_check.png)
 
-  pip install numpy pandas scikit-learn tensorflow xgboost matplotlib joblib scipy
+*Square trajectory, normal vs. spoofed (0.5 m/s northward drift starting mid-flight). After the attack starts, GPS latitude and north velocity drift away from normal while the IMU signal stays unchanged. The detector learns this signature.*
 
+## Repository structure
 
-5. HOW TO RUN
---------------------------------------------------------------------------------
-STEP 1 - Get the dataset
-  Download final_dataset.csv (and/or the raw CSV logs) from the Kaggle link in
-  Section 6. Place final_dataset.csv in your working directory.
+```
+.
+├── notebooks/
+│   └── gps_spoofing_detection_pipeline.ipynb   # Colab notebook: builds the dataset, then runs both scripts
+├── src/
+│   ├── train_and_evaluate.py                   # Trains and evaluates the hybrid and ablation models
+│   └── early_detection_analysis.py             # Detection-delay and early-window analysis
+├── assets/
+│   └── sanity_check.png                        # Figure used in this README
+├── requirements.txt
+└── README.md
+```
 
-STEP 2 - (Optional) Regenerate the dataset from raw logs
-  Only needed if you want to rebuild final_dataset.csv from the raw GPS/IMU logs.
-    1. Open colab_preprocessing.py.
-    2. Set RAW_DIR to the folder containing the raw CSV files
-       (normal_hover.csv, normal_hover_imu.csv, etc.).
-    3. Set OUT_DIR to your desired output folder.
-    4. Run the script. It produces:
-         - normal_master.csv
-         - final_dataset.csv
-         - sanity_check.png
+## Pipeline
 
-STEP 3 - Train and evaluate the models
-    1. Open fyp2_fixed_v3.py.
-    2. Set CONFIG["csv_path"] to the full path of final_dataset.csv.
-    3. Run the script:
-         python fyp2_fixed_v3.py
-       (In Colab: %run fyp2_fixed_v3.py)
-    4. Outputs produced:
-         - results_summary.csv        (aggregated metrics across seeds)
-         - results_full.json          (per-seed metrics)
-         - predictions_seed{N}.json   (saved predictions per seed)
-         - roc_curves.png
-         - hybrid_predictor_seed{N}.keras, hybrid_xgb_seed{N}.pkl, etc.
+| Stage | File | Input | Output |
+|---|---|---|---|
+| 1. Build dataset | `notebooks/gps_spoofing_detection_pipeline.ipynb` | Raw GPS and IMU logs | `normal_master.csv`, `final_dataset.csv`, `sanity_check.png` |
+| 2. Train and evaluate | `src/train_and_evaluate.py` | `final_dataset.csv` | Metrics, predictions, ROC curves, trained models |
+| 3. Early-detection analysis | `src/early_detection_analysis.py` | `predictions_seed*.json` from stage 2 | Detection-delay and early-window tables and plots |
 
-STEP 4 - Detection-latency / early-window analysis
-    1. Open pathB_analysis.py.
-    2. Set PRED_DIR to the folder containing predictions_seed*.json from Step 2.
-    3. Run the script:
-         python pathB_analysis.py
-    4. Outputs produced:
-         - detection_latency_summary.csv
-         - early_window_summary.csv
-         - B1_detection_latency.png
-         - B3_early_window_f1.png
+## Dataset
 
+The flight data was self-collected in **PX4 SITL + Gazebo** and is hosted on Kaggle:
 
-6. DATASET DOWNLOAD (SELF-COLLECTED)
---------------------------------------------------------------------------------
-The self-collected dataset (generated in PX4 SITL + Gazebo) is hosted on Kaggle:
-
-    Kaggle dataset link:  https://www.kaggle.com/datasets/diixueni/gps-spoofing-dataset
+**https://www.kaggle.com/datasets/diixueni/gps-spoofing-dataset**
 
 The Kaggle dataset contains:
-    - final_dataset.csv        (the processed, ready-to-train dataset)
-    - raw/ folder              (the original per-trajectory GPS + IMU CSV logs)
 
-Feature columns in final_dataset.csv:
-    lat, lon, alt, vel_n, vel_e, vel_d      (GPS-derived)
-    dvel_x, dvel_y, dvel_z, dang_x, dang_y, dang_z   (IMU-derived)
-    label        (0 = normal, 1 = spoofed)
-    flight_id, trajectory   (organisational columns, not model features)
+- `final_dataset.csv`: the processed, ready-to-train dataset
+- `raw/`: the original per-trajectory logs (`normal_<trajectory>.csv` for GPS, `normal_<trajectory>_imu.csv` for IMU)
 
+### How it was built
 
-================================================================================
+There are four normal flights, one for each trajectory: **hover, line, square and triangle**. GPS is logged at 2.5 Hz. For each flight, the IMU data is aligned to the GPS timestamps.
+
+Spoofed flights are created by adding a constant velocity offset to the GPS velocity and accumulating the matching position drift in latitude, longitude and altitude. The IMU data is left untouched. Three blocks of attacks are applied to every trajectory:
+
+| Attack block | What varies | Values | Held fixed |
+|---|---|---|---|
+| Magnitude | Drift speed (north) | 0.1, 0.2, 0.5, 1.0 m/s | Attack starts at 50% of flight |
+| Direction | Drift direction | N, E, Up, NE, NE+Up | 0.3 m/s, starts at 50% |
+| Onset | When the attack starts | 0%, 25%, 50%, 75% of flight | 0.3 m/s north |
+
+This gives **56 flights** (4 normal + 52 spoofed) and **312,438 rows**, split roughly 50/50 between normal and spoofed samples.
+
+### Columns in `final_dataset.csv`
+
+| Column | Description |
+|---|---|
+| `lat`, `lon`, `alt` | GPS position |
+| `vel_n`, `vel_e`, `vel_d` | GPS velocity (north, east, down) |
+| `dvel_x`, `dvel_y`, `dvel_z` | IMU delta-velocity |
+| `dang_x`, `dang_y`, `dang_z` | IMU delta-angle |
+| `label` | 0 = normal, 1 = spoofed |
+| `timestamp`, `flight_id`, `trajectory` | Bookkeeping columns, not model features |
+
+### Train / validation / test split
+
+The data is split **by flight, not by row**, so each test flight is completely unseen during training. All normal flights go into the training set, because the LSTM predictor learns normal motion from them. Within each attack block, spoofed flights are split about 65% / 15% / 20% into train / validation / test.
+
+## Getting started
+
+### Requirements
+
+- Python 3.10–3.12 (developed on Google Colab)
+- The libraries in `requirements.txt`:
+
+```bash
+pip install -r requirements.txt
+```
+
+PX4 SITL (v1.14+) and Gazebo are only needed if you want to **regenerate the raw flight logs**. To reproduce the machine-learning results, you only need Python and the dataset.
+
+### Option A: Google Colab (how the project was run)
+
+1. Download the dataset from Kaggle and upload it to Google Drive:
+   - Raw logs go in `MyDrive/dataset/`.
+   - To skip dataset building, put `final_dataset.csv` directly in `MyDrive/dataset/processed/` instead.
+2. Upload `src/train_and_evaluate.py` and `src/early_detection_analysis.py` to `MyDrive/dataset/processed/`.
+3. Open `notebooks/gps_spoofing_detection_pipeline.ipynb` in Colab.
+4. Run all cells. If you skipped dataset building, run only the Drive-mount cell and the two `%run` cells near the end.
+
+### Option B: Run locally
+
+1. **Train and evaluate.** Set `CONFIG["csv_path"]` at the top of `src/train_and_evaluate.py` to your copy of `final_dataset.csv`, then run:
+
+   ```bash
+   python src/train_and_evaluate.py
+   ```
+
+   Outputs are written to the current working directory:
+   - `results_summary.csv`: metrics averaged across seeds
+   - `results_full.json`: metrics for each seed
+   - `predictions_seed{N}.json`: test-set predictions for each seed (used by stage 3)
+   - `roc_curves.png`
+   - Trained models: `hybrid_predictor_seed{N}.keras`, `hybrid_xgb_seed{N}.pkl`, `ablation_lstm_cls_seed{N}.keras`
+
+2. **Early-detection analysis.** In `src/early_detection_analysis.py`, set `PRED_DIR` to the folder that holds the `predictions_seed*.json` files and `OUT_DIR` to where results should go. Both default to the Colab Drive paths. Then run:
+
+   ```bash
+   python src/early_detection_analysis.py
+   ```
+
+   Outputs:
+   - `detection_latency_summary.csv` and `detection_latency_raw.csv`: how long after onset each attack is first detected
+   - `early_window_summary.csv` and `early_window_raw.csv`: precision, recall and F1 in the first 2, 4 and 8 seconds of each attack
+   - `B1_detection_latency.png` and `B3_early_window_f1.png`
+
+### Main settings
+
+All training settings are in the `CONFIG` dictionary at the top of `src/train_and_evaluate.py`. These include the window length (50 samples), the LSTM and XGBoost hyperparameters, the search grids for the fusion weight and threshold, and the random seeds.
